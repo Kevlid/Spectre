@@ -22,7 +22,7 @@ use crate::{
         ApplicationCommandContext, ChatInputCommand, CommandInstallationType, CommandItem,
         LazyCommandItem,
     },
-    data::{GuildModel, GuildSettings, fetch_guild},
+    data::GuildModel,
 };
 use std::sync::LazyLock;
 
@@ -248,7 +248,11 @@ async fn build_response(
 
     // Render settings
     for setting in page.sections.clone() {
-        let settings = GuildSettings::fetch(&ctx.state.pool, guild_id.get() as i64).await?;
+        let settings = ctx
+            .state
+            .data
+            .guild_settings(&ctx.state.pool, guild_id.get() as i64)
+            .await?;
         let value = settings.get(setting.key);
         let value = match value {
             Some(value) => setting.format(value),
@@ -284,7 +288,11 @@ async fn run(context: ApplicationCommandContext) -> Result<()> {
     let Some(guild_id) = context.interaction.guild_id.as_ref() else {
         return Err("This command is only avaiable in guilds".into());
     };
-    let guild_model = fetch_guild(context.state.pool.as_ref(), guild_id.get() as i64).await?;
+    let guild_model = context
+        .state
+        .data
+        .guild(&context.state.pool, guild_id.get() as i64)
+        .await?;
     let pages = build_pages(&guild_model.features);
     let response = build_response(&context, 1, &pages).await?;
 

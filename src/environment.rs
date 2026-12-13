@@ -6,6 +6,9 @@ pub struct Environment {
     pub discord_bot_token: String,
     pub sync_global_commands: bool,
     pub database_url: String,
+    pub database_max_connections: u32,
+    pub cache_ttl_seconds: u64,
+    pub shard_count: Option<u32>,
 }
 
 impl Environment {
@@ -19,6 +22,19 @@ impl Environment {
                 .unwrap_or(false),
             database_url: env::var("DATABASE_URL")
                 .map_err(|_| "Missing DATABASE_URL in env values")?,
+            database_max_connections: parse_or("DATABASE_MAX_CONNECTIONS", 10),
+            cache_ttl_seconds: parse_or("CACHE_TTL_SECONDS", 300),
+            shard_count: env::var("SHARD_COUNT")
+                .ok()
+                .and_then(|value| value.trim().parse::<u32>().ok())
+                .filter(|count| *count > 0),
         })
     }
+}
+
+fn parse_or<T: std::str::FromStr>(key: &str, default: T) -> T {
+    env::var(key)
+        .ok()
+        .and_then(|value| value.trim().parse::<T>().ok())
+        .unwrap_or(default)
 }

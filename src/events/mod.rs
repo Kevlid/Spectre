@@ -11,6 +11,12 @@ pub async fn handle_event(state: BotState, event: Event) -> Result<()> {
             interaction_create::on_interaction_create(state, interaction_create).await?;
         }
         Event::Ready(ready) => ready::on_ready(state, ready).await?,
+        Event::GuildDelete(guild_delete) if guild_delete.unavailable != Some(true) => {
+            state
+                .data
+                .invalidate_guild(guild_delete.id.get() as i64)
+                .await;
+        }
         _ => {}
     }
 
