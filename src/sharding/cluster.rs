@@ -14,7 +14,7 @@ use crate::{
     BotState,
     sharding::{
         ManagerSignal,
-        health::{ShardHealth, ShardHealthList, ShardStatus},
+        health::{ShardHealth, ShardHealthList},
         supervisor::{ClusterContext, supervise},
     },
 };
@@ -24,6 +24,7 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 pub struct Cluster {
     pub context: Arc<ClusterContext>,
     pub health: ShardHealthList,
+    pub signals: mpsc::UnboundedReceiver<ManagerSignal>,
     shutdown: CancellationToken,
     tasks: JoinSet<()>,
 }
@@ -33,39 +34,18 @@ impl Cluster {
         total: u32,
         config: Config,
         state: BotState,
-        signals: mpsc::UnboundedSender<ManagerSignal>,
         tasks: TaskTracker,
+        generation: u64,
     ) -> Self {
-        Self::spawn(
-            total,
-            ClusterContext {
-                generation: 0,
-                config,
-                state,
-                dispatch: AtomicBool::new(true),
-                signals,
-                tasks,
-            },
-        )
-    }
-
-    pub fn replacement(&self, total: u32) -> Self {
-        let current = &self.context;
-        Self::spawn(
-            total,
-            ClusterContext {
-                generation: current.generation + 1,
-                state: current.state.clone(),
-                config: current.config.clone(),
-                signals: current.signals.clone(),
-                tasks: current.tasks.clone(),
-                dispatch: AtomicBool::new(false),
-            },
-        )
-    }
-
-    fn spawn(total: u32, context: ClusterContext) -> Self {
-        let context = Arc::new(context);
+        let (signals, receiver) = mpsc::unbounded_channel();
+        let context = Arc::new(ClusterContext {
+            generation,
+            config,
+            state,
+            dispatch: AtomicBool::new(generation == 0),
+            signals,
+            tasks,
+        });
         let shutdown = CancellationToken::new();
 
         let health: ShardHealthList = (0..total)
@@ -79,16 +59,22 @@ impl Cluster {
 
         Self {
             context,
+            signals: receiver,
             health,
             shutdown,
             tasks,
         }
     }
 
-    pub fn all_ready(&self) -> bool {
-        self.health
-            .iter()
-            .all(|shard| shard.snapshot().status == ShardStatus::Active)
+    pub fn replacement(&self, total: u32) -> Self {
+        let current = &self.context;
+        Self::start(
+            total,
+            current.config.clone(),
+            current.state.clone(),
+            current.tasks.clone(),
+            current.generation + 1,
+        )
     }
 
     pub fn set_dispatch(&self, dispatch: bool) {

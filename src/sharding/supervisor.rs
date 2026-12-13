@@ -50,11 +50,9 @@ enum ShardExit {
     Closed(Option<u16>),
 }
 
-fn close_signal(code: CloseCode, shard: u32, generation: u64) -> Option<ManagerSignal> {
+fn close_signal(code: CloseCode, shard: u32) -> Option<ManagerSignal> {
     match code {
-        CloseCode::ShardingRequired | CloseCode::InvalidShard => {
-            Some(ManagerSignal::Reshard { generation })
-        }
+        CloseCode::ShardingRequired | CloseCode::InvalidShard => Some(ManagerSignal::Reshard),
         _ if code.can_reconnect() => None,
         _ => Some(ManagerSignal::Fatal(format!(
             "shard {shard} closed fatally: {code}"
@@ -125,8 +123,7 @@ pub async fn supervise(
             }
             Ok(ShardExit::Closed(code)) => {
                 if let Some(reason) = code.and_then(|value| CloseCode::try_from(value).ok())
-                    && let Some(signal) =
-                        close_signal(reason, shard_id.number(), context.generation)
+                    && let Some(signal) = close_signal(reason, shard_id.number())
                 {
                     tracing::error!(shard = shard_id.number(), %reason, "shard closed fatally");
                     health.set_status(ShardStatus::FatallyClosed);

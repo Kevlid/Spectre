@@ -13,7 +13,11 @@ pub struct Environment {
 
 impl Environment {
     pub fn load() -> Result<Self> {
-        dotenvy::dotenv()?;
+        if let Err(error) = dotenvy::dotenv()
+            && !error.not_found()
+        {
+            return Err(error.into());
+        }
         Ok(Self {
             discord_bot_token: env::var("DISCORD_BOT_TOKEN")
                 .map_err(|_| "Missing DISCORD_BOT_TOKEN in env values")?,

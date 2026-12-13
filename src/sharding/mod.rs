@@ -15,7 +15,7 @@ use twilight_model::gateway::connection_info::BotConnectionInfo;
 use crate::{BotState, Result};
 
 use cluster::Cluster;
-use health::ShardHealthList;
+use health::{ShardHealthList, ShardStatus};
 
 const RESHARD_CHECK_INTERVAL: Duration = Duration::from_secs(8 * 60 * 60);
 const IDENTIFY_INTERVAL: Duration = Duration::from_secs(5);
@@ -26,7 +26,7 @@ const RESHARD_RETRY_MAX: Duration = Duration::from_secs(15 * 60);
 const HANDLER_DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub enum ManagerSignal {
-    Reshard { generation: u64 },
+    Reshard,
     Fatal(String),
 }
 
@@ -37,6 +37,26 @@ async fn fetch_gateway(http: &Client) -> Result<BotConnectionInfo> {
 fn ready_timeout(total: u32, max_concurrency: u16) -> Duration {
     let buckets = total.div_ceil(u32::from(max_concurrency.max(1)));
     IDENTIFY_INTERVAL.saturating_mul(buckets) + READY_GRACE
+}
+
+async fn replacement_ready(
+    health: &ShardHealthList,
+    signals: &mut mpsc::UnboundedReceiver<ManagerSignal>,
+) -> bool {
+    let mut poll = tokio::time::interval(READY_POLL);
+    loop {
+        tokio::select! {
+            biased;
+            _ = signals.recv() => return false,
+            _ = poll.tick() => {}
+        }
+        if health
+            .iter()
+            .all(|shard| shard.snapshot().status == ShardStatus::Active)
+        {
+            return true;
+        }
+    }
 }
 
 fn reshard_retry_delay(attempt: u32) -> Duration {
@@ -106,23 +126,20 @@ impl ShardManager {
         }
 
         tracing::info!(from = current, to = target, forced, "resharding");
-        let next = self.cluster.replacement(target);
+        let mut next = self.cluster.replacement(target);
         let timeout = ready_timeout(target, info.session_start_limit.max_concurrency);
-        let ready = async {
-            while !next.all_ready() {
-                tokio::time::sleep(READY_POLL).await;
-            }
+        let ready = tokio::select! {
+            _ = self.stop.cancelled() => false,
+            _ = tokio::time::sleep(timeout) => false,
+            ready = replacement_ready(&next.health, &mut next.signals) => ready,
         };
-        tokio::select! {
-            _ = self.stop.cancelled() => {
-                next.stop().await;
-                return false;
-            }
-            result = tokio::time::timeout(timeout, ready) => if result.is_err() {
-                tracing::warn!(to = target, "new shards did not become ready in time, keeping current shards");
-                next.stop().await;
-                return false;
-            }
+        if !ready {
+            tracing::warn!(
+                to = target,
+                "replacement failed or cancelled, keeping current shards"
+            );
+            next.stop().await;
+            return false;
         }
 
         let previous = std::mem::replace(&mut self.cluster, next);
@@ -185,7 +202,6 @@ pub async fn run(
         "starting shards"
     );
 
-    let (signals, mut signal_rx) = mpsc::unbounded_channel();
     let stop = CancellationToken::new();
     let shutdown = stop.clone();
     tokio::spawn(async move {
@@ -194,7 +210,7 @@ pub async fn run(
     });
 
     let tasks = TaskTracker::new();
-    let cluster = Cluster::start(total, config, state, signals, tasks.clone());
+    let cluster = Cluster::start(total, config, state, tasks.clone(), 0);
     let (registry, health) = watch::channel(cluster.health.clone());
     let watchdog = tokio::spawn(watchdog::run(health));
 
@@ -220,14 +236,12 @@ pub async fn run(
                 tracing::info!("shutdown requested");
                 break Ok(());
             }
-            Some(signal) = signal_rx.recv() => match signal {
+            Some(signal) = manager.cluster.signals.recv() => match signal {
                 ManagerSignal::Fatal(reason) => break Err(reason.into()),
-                ManagerSignal::Reshard { generation }
-                    if generation == manager.cluster.context.generation && reshard_retry.is_none() =>
-                {
+                ManagerSignal::Reshard if reshard_retry.is_none() => {
                     reshard_retry = manager.forced_reshard(0).await;
                 }
-                ManagerSignal::Reshard { .. } => {}
+                ManagerSignal::Reshard => {}
             },
             _ = tokio::time::sleep_until(retry_at.unwrap_or_else(tokio::time::Instant::now)),
                 if retry_at.is_some() =>
@@ -263,4 +277,22 @@ fn forced_reshard_delay_is_bounded() {
     assert_eq!(reshard_retry_delay(0), RESHARD_RETRY_BASE);
     assert_eq!(reshard_retry_delay(1), RESHARD_RETRY_BASE * 2);
     assert_eq!(reshard_retry_delay(u32::MAX), RESHARD_RETRY_MAX);
+}
+
+#[tokio::test]
+async fn replacement_rejects_pending_failures_even_when_ready() {
+    use std::sync::Arc;
+    use twilight_gateway::ShardId;
+
+    let health: ShardHealthList = Arc::new([Arc::new(health::ShardHealth::new(ShardId::ONE))]);
+    health[0].set_status(ShardStatus::Active);
+    let (sender, mut receiver) = mpsc::unbounded_channel();
+    assert!(replacement_ready(&health, &mut receiver).await);
+    for signal in [
+        ManagerSignal::Fatal("failed".into()),
+        ManagerSignal::Reshard,
+    ] {
+        sender.send(signal).unwrap();
+        assert!(!replacement_ready(&health, &mut receiver).await);
+    }
 }
