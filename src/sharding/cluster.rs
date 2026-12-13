@@ -6,17 +6,15 @@ use std::{
     time::Duration,
 };
 
-use tokio::{
-    sync::{mpsc, watch},
-    task::JoinHandle,
-};
+use tokio::{sync::mpsc, task::JoinSet};
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use twilight_gateway::{Config, ShardId};
 
 use crate::{
     BotState,
     sharding::{
         ManagerSignal,
-        health::{ShardHealth, ShardHealthList},
+        health::{ShardHealth, ShardHealthList, ShardStatus},
         supervisor::{ClusterContext, supervise},
     },
 };
@@ -24,44 +22,60 @@ use crate::{
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct Cluster {
-    context: Arc<ClusterContext>,
-    health: ShardHealthList,
-    shutdown: watch::Sender<bool>,
-    tasks: Vec<JoinHandle<()>>,
+    pub context: Arc<ClusterContext>,
+    pub health: ShardHealthList,
+    shutdown: CancellationToken,
+    tasks: JoinSet<()>,
 }
 
 impl Cluster {
     pub fn start(
-        generation: u64,
         total: u32,
         config: Config,
         state: BotState,
-        dispatch: bool,
         signals: mpsc::UnboundedSender<ManagerSignal>,
+        tasks: TaskTracker,
     ) -> Self {
-        let context = Arc::new(ClusterContext {
-            generation,
-            config,
-            state,
-            dispatch: AtomicBool::new(dispatch),
-            signals,
-        });
-        let (shutdown, _) = watch::channel(false);
+        Self::spawn(
+            total,
+            ClusterContext {
+                generation: 0,
+                config,
+                state,
+                dispatch: AtomicBool::new(true),
+                signals,
+                tasks,
+            },
+        )
+    }
+
+    pub fn replacement(&self, total: u32) -> Self {
+        let current = &self.context;
+        Self::spawn(
+            total,
+            ClusterContext {
+                generation: current.generation + 1,
+                state: current.state.clone(),
+                config: current.config.clone(),
+                signals: current.signals.clone(),
+                tasks: current.tasks.clone(),
+                dispatch: AtomicBool::new(false),
+            },
+        )
+    }
+
+    fn spawn(total: u32, context: ClusterContext) -> Self {
+        let context = Arc::new(context);
+        let shutdown = CancellationToken::new();
 
         let health: ShardHealthList = (0..total)
             .map(|number| Arc::new(ShardHealth::new(ShardId::new(number, total))))
             .collect();
 
-        let tasks = health
-            .iter()
-            .map(|shard| {
-                tokio::spawn(supervise(
-                    Arc::clone(&context),
-                    Arc::clone(shard),
-                    shutdown.subscribe(),
-                ))
-            })
-            .collect();
+        let mut tasks = JoinSet::new();
+        for shard in health.iter() {
+            tasks.spawn(supervise(context.clone(), shard.clone(), shutdown.clone()));
+        }
 
         Self {
             context,
@@ -71,16 +85,10 @@ impl Cluster {
         }
     }
 
-    pub fn total(&self) -> u32 {
-        self.health.len() as u32
-    }
-
-    pub fn health(&self) -> ShardHealthList {
-        Arc::clone(&self.health)
-    }
-
     pub fn all_ready(&self) -> bool {
-        self.health.iter().all(|shard| shard.is_ready())
+        self.health
+            .iter()
+            .all(|shard| shard.snapshot().status == ShardStatus::Active)
     }
 
     pub fn set_dispatch(&self, dispatch: bool) {
@@ -89,12 +97,12 @@ impl Cluster {
 
     pub async fn stop(mut self) {
         self.set_dispatch(false);
-        let _ = self.shutdown.send(true);
-        let tasks = std::mem::take(&mut self.tasks);
-        let aborts: Vec<_> = tasks.iter().map(JoinHandle::abort_handle).collect();
+        self.shutdown.cancel();
         let joined = async {
-            for task in tasks {
-                let _ = task.await;
+            while let Some(result) = self.tasks.join_next().await {
+                if let Err(error) = result {
+                    tracing::error!(%error, "shard supervisor failed");
+                }
             }
         };
         if tokio::time::timeout(STOP_TIMEOUT, joined).await.is_err() {
@@ -102,9 +110,7 @@ impl Cluster {
                 generation = self.context.generation,
                 "shards did not stop in time, aborting"
             );
-            for abort in aborts {
-                abort.abort();
-            }
+            self.tasks.shutdown().await;
         }
     }
 }

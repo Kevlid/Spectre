@@ -23,6 +23,7 @@ sqlx = { version = "0.9.1", features = [
 ] }
 futures-util = "0.3.34"
 moka = { version = "0.12.16", features = ["future"] }
+tokio-util = { version = "0.7.20", features = ["rt"] }
 
 twilight-cache-inmemory = "0.18.0"
 twilight-gateway = "0.18.0"

@@ -1,7 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
 use moka::future::Cache;
-use sqlx::{Pool, Postgres};
+use sqlx::PgPool;
 
 use crate::{
     Result,
@@ -32,25 +32,19 @@ impl DataCache {
     }
 
     //Ive been at this for so long this shit is pissing me off! 12/9/26 14:46 EDT
-    pub async fn guild(&self, pool: &Pool<Postgres>, guild_id: i64) -> Result<Arc<GuildModel>> {
-        let pool = pool.clone();
+    pub async fn guild(&self, pool: &PgPool, guild_id: i64) -> Result<Arc<GuildModel>> {
         self.guilds
-            .try_get_with(guild_id, async move {
-                fetch_guild(&pool, guild_id).await.map(Arc::new)
+            .try_get_with(guild_id, async {
+                fetch_guild(pool, guild_id).await.map(Arc::new)
             })
             .await
             .map_err(|error| error.to_string().into())
     }
 
-    pub async fn guild_settings(
-        &self,
-        pool: &Pool<Postgres>,
-        guild_id: i64,
-    ) -> Result<Arc<GuildSettings>> {
-        let pool = pool.clone();
+    pub async fn guild_settings(&self, pool: &PgPool, guild_id: i64) -> Result<Arc<GuildSettings>> {
         self.guild_settings
-            .try_get_with(guild_id, async move {
-                GuildSettings::fetch(&pool, guild_id).await.map(Arc::new)
+            .try_get_with(guild_id, async {
+                GuildSettings::fetch(pool, guild_id).await.map(Arc::new)
             })
             .await
             .map_err(|error| error.to_string().into())
@@ -63,48 +57,25 @@ impl DataCache {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::environment::Environment;
+#[sqlx::test(migrations = "./src/migrations")]
+#[ignore = "requires a disposable PostgreSQL server with database creation privileges"]
+async fn guild_data_is_served_from_cache_until_invalidated(pool: PgPool) -> Result<()> {
+    let cache = DataCache::new(Duration::from_secs(60));
+    let guild_id = i64::MAX >> 2;
 
-    #[tokio::test]
-    async fn guild_data_is_served_from_cache_until_invalidated() {
-        let Ok(env) = Environment::load() else {
-            return;
-        };
-        let pool = sqlx::PgPool::connect(&env.database_url)
-            .await
-            .expect("database connects");
-        sqlx::migrate!("./src/migrations")
-            .run(&pool)
-            .await
-            .expect("migrations run");
+    let first = cache.guild(&pool, guild_id).await?;
+    let settings = cache.guild_settings(&pool, guild_id).await?;
+    assert!(Arc::ptr_eq(&first, &cache.guild(&pool, guild_id).await?));
+    assert!(Arc::ptr_eq(
+        &settings,
+        &cache.guild_settings(&pool, guild_id).await?
+    ));
 
-        let cache = DataCache::new(Duration::from_secs(60));
-        let guild_id = i64::MAX >> 2;
-
-        let first = cache.guild(&pool, guild_id).await.expect("guild loads");
-        let second = cache.guild(&pool, guild_id).await.expect("guild cached");
-        assert!(Arc::ptr_eq(&first, &second));
-
-        let settings = cache
-            .guild_settings(&pool, guild_id)
-            .await
-            .expect("settings load");
-        let cached = cache
-            .guild_settings(&pool, guild_id)
-            .await
-            .expect("settings cached");
-        assert!(Arc::ptr_eq(&settings, &cached));
-
-        cache.invalidate_guild(guild_id).await;
-        let reloaded = cache.guild(&pool, guild_id).await.expect("guild reloads");
-        assert!(!Arc::ptr_eq(&first, &reloaded));
-
-        sqlx::query("DELETE FROM guilds WHERE id = $1")
-            .bind(guild_id)
-            .execute(&pool)
-            .await
-            .expect("cleanup");
-    }
+    cache.invalidate_guild(guild_id).await;
+    assert!(!Arc::ptr_eq(&first, &cache.guild(&pool, guild_id).await?));
+    assert!(!Arc::ptr_eq(
+        &settings,
+        &cache.guild_settings(&pool, guild_id).await?
+    ));
+    Ok(())
 }

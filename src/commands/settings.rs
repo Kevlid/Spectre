@@ -11,8 +11,7 @@ use twilight_model::{
 use twilight_util::builder::{
     interaction_response::ChannelMessageBuilder,
     message::{
-        ActionRowBuilder, ButtonBuilder, ContainerBuilder, SectionBuilder, SeparatorBuilder,
-        TextDisplayBuilder, ThumbnailBuilder,
+        ActionRowBuilder, ButtonBuilder, ContainerBuilder, SeparatorBuilder, TextDisplayBuilder,
     },
 };
 
@@ -22,7 +21,6 @@ use crate::{
         ApplicationCommandContext, ChatInputCommand, CommandInstallationType, CommandItem,
         LazyCommandItem,
     },
-    data::GuildModel,
 };
 use std::sync::LazyLock;
 
@@ -247,12 +245,12 @@ async fn build_response(
         .component(SeparatorBuilder::new().divider(true).build());
 
     // Render settings
-    for setting in page.sections.clone() {
-        let settings = ctx
-            .state
-            .data
-            .guild_settings(&ctx.state.pool, guild_id.get() as i64)
-            .await?;
+    let settings = ctx
+        .state
+        .data
+        .guild_settings(&ctx.state.pool, guild_id.get() as i64)
+        .await?;
+    for setting in &page.sections {
         let value = settings.get(setting.key);
         let value = match value {
             Some(value) => setting.format(value),

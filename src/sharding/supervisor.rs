@@ -1,4 +1,6 @@
+use futures_util::FutureExt;
 use std::{
+    panic::AssertUnwindSafe,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -6,7 +8,8 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use tokio::sync::{mpsc, watch};
+use tokio::sync::mpsc;
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use twilight_gateway::{
     CloseFrame, Config, ConfigBuilder, Event, EventTypeFlags, Session, Shard, StreamExt,
 };
@@ -33,12 +36,7 @@ pub struct ClusterContext {
     pub state: BotState,
     pub dispatch: AtomicBool,
     pub signals: mpsc::UnboundedSender<ManagerSignal>,
-}
-
-impl ClusterContext {
-    fn dispatching(&self) -> bool {
-        self.dispatch.load(Ordering::Acquire)
-    }
+    pub tasks: TaskTracker,
 }
 
 struct ResumePoint {
@@ -50,49 +48,30 @@ enum ShardExit {
     Shutdown,
     Restart(Option<ResumePoint>),
     Closed(Option<u16>),
-    Crashed,
 }
 
-enum CloseKind {
-    Retry,
-    Reshard(CloseCode),
-    Fatal(CloseCode),
-}
-
-fn classify(code: Option<u16>) -> CloseKind {
-    match code.and_then(|code| CloseCode::try_from(code).ok()) {
-        Some(code @ (CloseCode::ShardingRequired | CloseCode::InvalidShard)) => {
-            CloseKind::Reshard(code)
+fn close_signal(code: CloseCode, shard: u32, generation: u64) -> Option<ManagerSignal> {
+    match code {
+        CloseCode::ShardingRequired | CloseCode::InvalidShard => {
+            Some(ManagerSignal::Reshard { generation })
         }
-        Some(code) if !code.can_reconnect() => CloseKind::Fatal(code),
-        _ => CloseKind::Retry,
+        _ if code.can_reconnect() => None,
+        _ => Some(ManagerSignal::Fatal(format!(
+            "shard {shard} closed fatally: {code}"
+        ))),
     }
 }
 
-struct Backoff {
-    attempt: u32,
-}
-
-impl Backoff {
-    const fn new() -> Self {
-        Self { attempt: 0 }
-    }
-
-    const fn reset(&mut self) {
-        self.attempt = 0;
-    }
-
-    fn next(&mut self) -> Duration {
-        let exponent = self.attempt.min(6);
-        self.attempt = self.attempt.saturating_add(1);
-        let delay = BACKOFF_BASE.saturating_mul(1 << exponent).min(BACKOFF_MAX);
-        let jitter_range = (delay.as_millis() as u64 / 4).max(1);
-        let seed = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|elapsed| u64::from(elapsed.subsec_nanos()))
-            .unwrap_or(0);
-        delay + Duration::from_millis(seed % jitter_range)
-    }
+fn restart_delay(attempt: u32) -> Duration {
+    let delay = BACKOFF_BASE
+        .saturating_mul(1 << attempt.min(6))
+        .min(BACKOFF_MAX);
+    let jitter_range = (delay.as_millis() as u64 / 4).max(1);
+    let seed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| u64::from(elapsed.subsec_nanos()))
+        .unwrap_or(0);
+    delay + Duration::from_millis(seed % jitter_range)
 }
 
 fn build_shard(
@@ -107,47 +86,36 @@ fn build_shard(
             builder = builder.resume_url(url);
         }
     }
-    Shard::with_config(health.id(), builder.build())
+    Shard::with_config(health.id, builder.build())
 }
 
 pub async fn supervise(
     context: Arc<ClusterContext>,
     health: Arc<ShardHealth>,
-    mut shutdown: watch::Receiver<bool>,
+    shutdown: CancellationToken,
 ) {
-    let shard_id = health.id();
+    let shard_id = health.id;
     let mut resume = None;
-    let mut backoff = Backoff::new();
+    let mut attempt: u32 = 0;
 
     loop {
-        if *shutdown.borrow() {
+        if shutdown.is_cancelled() {
             break;
         }
 
         let shard = build_shard(&context, &health, resume.take());
         let started = Instant::now();
-        let task = tokio::spawn(run_shard(
-            shard,
-            Arc::clone(&context),
-            Arc::clone(&health),
-            shutdown.clone(),
-        ));
-
-        let exit = match task.await {
-            Ok(exit) => exit,
-            Err(error) => {
-                tracing::error!(shard = shard_id.number(), %error, "shard task crashed");
-                ShardExit::Crashed
-            }
-        };
-
+        let exit = AssertUnwindSafe(run_shard(shard, &context, &health, &shutdown))
+            .catch_unwind()
+            .await;
         if started.elapsed() >= HEALTHY_RESET_AFTER {
-            backoff.reset();
+            attempt = 0;
         }
 
         match exit {
-            ShardExit::Shutdown => break,
-            ShardExit::Restart(point) => {
+            Err(_) => tracing::error!(shard = shard_id.number(), "shard task crashed"),
+            Ok(ShardExit::Shutdown) => break,
+            Ok(ShardExit::Restart(point)) => {
                 tracing::warn!(
                     shard = shard_id.number(),
                     resumable = point.is_some(),
@@ -155,51 +123,37 @@ pub async fn supervise(
                 );
                 resume = point;
             }
-            ShardExit::Closed(code) => match classify(code) {
-                CloseKind::Retry => {
-                    tracing::warn!(shard = shard_id.number(), ?code, "shard closed");
-                }
-                CloseKind::Reshard(code) => {
-                    tracing::error!(shard = shard_id.number(), %code, "gateway requires resharding");
+            Ok(ShardExit::Closed(code)) => {
+                if let Some(reason) = code.and_then(|value| CloseCode::try_from(value).ok())
+                    && let Some(signal) =
+                        close_signal(reason, shard_id.number(), context.generation)
+                {
+                    tracing::error!(shard = shard_id.number(), %reason, "shard closed fatally");
                     health.set_status(ShardStatus::FatallyClosed);
-                    let _ = context.signals.send(ManagerSignal::Reshard {
-                        generation: context.generation,
-                    });
+                    let _ = context.signals.send(signal);
                     return;
                 }
-                CloseKind::Fatal(code) => {
-                    tracing::error!(shard = shard_id.number(), %code, "shard closed fatally");
-                    health.set_status(ShardStatus::FatallyClosed);
-                    let _ = context.signals.send(ManagerSignal::Fatal(format!(
-                        "shard {} closed fatally: {code}",
-                        shard_id.number()
-                    )));
-                    return;
-                }
-            },
-            ShardExit::Crashed => {}
+                tracing::warn!(shard = shard_id.number(), ?code, "shard closed");
+            }
         }
 
-        health.record_restart();
-        let delay = backoff.next();
+        health.set_status(ShardStatus::Restarting);
+        let delay = restart_delay(attempt);
+        attempt = attempt.saturating_add(1);
         tracing::info!(
             shard = shard_id.number(),
-            restarts = health.restarts(),
+            restarts = health.snapshot().restarts,
             delay_ms = delay.as_millis() as u64,
             "scheduling shard restart"
         );
 
         tokio::select! {
             _ = tokio::time::sleep(delay) => {}
-            _ = stopped(&mut shutdown) => break,
+            _ = shutdown.cancelled() => break,
         }
     }
 
     health.set_status(ShardStatus::Stopped);
-}
-
-pub async fn stopped(shutdown: &mut watch::Receiver<bool>) {
-    let _ = shutdown.wait_for(|stop| *stop).await;
 }
 
 fn resume_point(shard: &Shard) -> Option<ResumePoint> {
@@ -211,23 +165,22 @@ fn resume_point(shard: &Shard) -> Option<ResumePoint> {
 
 async fn run_shard(
     mut shard: Shard,
-    context: Arc<ClusterContext>,
-    health: Arc<ShardHealth>,
-    mut shutdown: watch::Receiver<bool>,
+    context: &ClusterContext,
+    health: &ShardHealth,
+    shutdown: &CancellationToken,
 ) -> ShardExit {
-    health.take_restart_request();
     health.touch(shard.state(), None);
     let mut close_code = None;
 
     loop {
         let item = tokio::select! {
             item = shard.next_event(EventTypeFlags::all()) => item,
-            _ = stopped(&mut shutdown) => {
+            _ = shutdown.cancelled() => {
                 close_gracefully(&mut shard).await;
                 return ShardExit::Shutdown;
             }
-            _ = health.restart_notified() => {
-                if health.take_restart_request() {
+            _ = health.restart.notified() => {
+                if super::watchdog::unhealthy_reason(&health.snapshot()).is_some() {
                     return ShardExit::Restart(resume_point(&shard));
                 }
                 continue;
@@ -241,8 +194,9 @@ async fn run_shard(
         let event = match item {
             Ok(event) => event,
             Err(source) => {
+                health.set_status(shard.state().into());
                 tracing::warn!(
-                    shard = health.id().number(),
+                    shard = health.id.number(),
                     ?source,
                     "failed to receive event"
                 );
@@ -251,20 +205,18 @@ async fn run_shard(
         };
 
         health.touch(shard.state(), shard.latency().average());
-        match &event {
-            Event::GatewayClose(frame) => close_code = frame.as_ref().map(|frame| frame.code),
-            Event::Ready(_) => health.mark_ready(),
-            _ => {}
+        if let Event::GatewayClose(frame) = &event {
+            close_code = frame.as_ref().map(|frame| frame.code);
         }
 
-        context.state.cache.update(&event);
-
-        if context.dispatching() {
+        if context.dispatch.load(Ordering::Acquire) {
+            context.state.cache.update(&event);
             let claimed_by_standby = context.state.standby.process(&event).matched() != 0;
             let state = context.state.clone();
-            tokio::spawn(async move {
-                if !claimed_by_standby && standby::is_expired_component(&event) {
-                    if let Err(error) = standby::respond_expired(&state, &event).await {
+            context.tasks.spawn(async move {
+                if !claimed_by_standby && let Some(interaction) = standby::expired_component(&event)
+                {
+                    if let Err(error) = standby::respond_expired(&state, interaction).await {
                         tracing::warn!(%error, "failed to respond to expired component");
                     }
                     return;

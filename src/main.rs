@@ -32,7 +32,6 @@ pub struct BotState {
     pub commands: Arc<HashMap<String, String>>,
     pub cache: Arc<DefaultInMemoryCache>,
     pub data: Arc<data::DataCache>,
-    pub shards: Arc<sharding::ShardRegistry>,
 }
 
 #[tokio::main]
@@ -58,7 +57,6 @@ async fn main() -> Result<()> {
         .max_connections(env.database_max_connections.max(1))
         .min_connections(1)
         .acquire_timeout(Duration::from_secs(5))
-        .idle_timeout(Duration::from_secs(600))
         .connect_with(connect_options)
         .await?;
     migrator.run(&pool).await?;
@@ -144,7 +142,6 @@ async fn main() -> Result<()> {
         commands: Arc::new(all_global_commands),
         cache,
         data,
-        shards: Arc::new(sharding::ShardRegistry::new()),
     };
 
     // At some point build a better command manager for global commands
