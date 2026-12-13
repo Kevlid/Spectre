@@ -1,7 +1,6 @@
 use twilight_gateway::Event;
 use twilight_model::gateway::payload::incoming::InteractionCreate;
 use twilight_model::{application::interaction::InteractionData, channel::message::MessageFlags};
-use twilight_util::builder::interaction_response::ChannelMessageBuilder;
 
 use crate::{BotState, Result};
 
@@ -16,7 +15,7 @@ pub fn expired_component(event: &Event) -> Option<&InteractionCreate> {
 }
 
 pub async fn respond_expired(state: &BotState, interaction: &InteractionCreate) -> Result<()> {
-    let response = ChannelMessageBuilder::new()
+    let response = crate::message_response()
         .content("This item has expired or you cannot use it")
         .flags(MessageFlags::EPHEMERAL)
         .build();

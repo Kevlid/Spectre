@@ -17,8 +17,12 @@ use tracing_subscriber::EnvFilter;
 use twilight_cache_inmemory::{DefaultInMemoryCache, ResourceType};
 use twilight_gateway::Intents;
 use twilight_http::Client;
-use twilight_model::id::{Id, marker::ApplicationMarker};
+use twilight_model::{
+    channel::message::AllowedMentions,
+    id::{Id, marker::ApplicationMarker},
+};
 use twilight_standby::Standby;
+use twilight_util::builder::interaction_response::ChannelMessageBuilder;
 
 #[allow(dead_code)]
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -32,6 +36,10 @@ pub struct BotState {
     pub commands: Arc<HashMap<String, String>>,
     pub cache: Arc<DefaultInMemoryCache>,
     pub data: Arc<data::DataCache>,
+}
+
+fn message_response() -> ChannelMessageBuilder {
+    ChannelMessageBuilder::new().allowed_mentions(AllowedMentions::default())
 }
 
 #[tokio::main]
@@ -70,7 +78,12 @@ async fn main() -> Result<()> {
         | Intents::GUILD_MESSAGES
         | Intents::DIRECT_MESSAGES
         | Intents::MESSAGE_CONTENT;
-    let http = Arc::new(Client::new(env.discord_bot_token.clone()));
+    let http = Arc::new(
+        Client::builder()
+            .token(env.discord_bot_token.clone())
+            .default_allowed_mentions(AllowedMentions::default())
+            .build(),
+    );
     let standby = Arc::new(Standby::new());
     let cache = Arc::new(
         DefaultInMemoryCache::builder()
@@ -155,4 +168,26 @@ async fn main() -> Result<()> {
     }
 
     sharding::run(state, env.discord_bot_token, intents, env.shard_count).await
+}
+
+#[test]
+fn message_mentions_require_explicit_permission() {
+    let response = message_response()
+        .content("<@123> <@&456> @everyone @here")
+        .build();
+    let payload = serde_json::to_value(response).unwrap();
+    assert_eq!(
+        payload["data"]["allowed_mentions"],
+        serde_json::json!({"parse": []})
+    );
+
+    let allowed = AllowedMentions {
+        users: vec![Id::new(123)],
+        ..Default::default()
+    };
+    let response = message_response()
+        .allowed_mentions(allowed.clone())
+        .content("<@123>")
+        .build();
+    assert_eq!(response.data.unwrap().allowed_mentions, Some(allowed));
 }

@@ -8,11 +8,8 @@ use twilight_model::{
     http::interaction::InteractionResponse,
     oauth::ApplicationIntegrationType,
 };
-use twilight_util::builder::{
-    interaction_response::ChannelMessageBuilder,
-    message::{
-        ActionRowBuilder, ButtonBuilder, ContainerBuilder, SeparatorBuilder, TextDisplayBuilder,
-    },
+use twilight_util::builder::message::{
+    ActionRowBuilder, ButtonBuilder, ContainerBuilder, SeparatorBuilder, TextDisplayBuilder,
 };
 
 use crate::{
@@ -232,7 +229,7 @@ async fn build_response(
     let Some(guild_id) = ctx.interaction.guild_id.as_ref() else {
         return Err("This command is only avaiable in guilds".into());
     };
-    let mut builder = ChannelMessageBuilder::new().flags(MessageFlags::IS_COMPONENTS_V2);
+    let mut builder = crate::message_response().flags(MessageFlags::IS_COMPONENTS_V2);
     let Some(page) = pages.get(page_number - 1) else {
         return Err("Missing that page".into());
     };
