@@ -1,4 +1,6 @@
+mod cache;
 mod guild;
+pub use cache::DataCache;
 pub use guild::GuildModel;
 pub use guild::fetch_guild;
 

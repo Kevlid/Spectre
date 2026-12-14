@@ -8,12 +8,8 @@ use twilight_model::{
     http::interaction::InteractionResponse,
     oauth::ApplicationIntegrationType,
 };
-use twilight_util::builder::{
-    interaction_response::ChannelMessageBuilder,
-    message::{
-        ActionRowBuilder, ButtonBuilder, ContainerBuilder, SectionBuilder, SeparatorBuilder,
-        TextDisplayBuilder, ThumbnailBuilder,
-    },
+use twilight_util::builder::message::{
+    ActionRowBuilder, ButtonBuilder, ContainerBuilder, SeparatorBuilder, TextDisplayBuilder,
 };
 
 use crate::{
@@ -22,7 +18,6 @@ use crate::{
         ApplicationCommandContext, ChatInputCommand, CommandInstallationType, CommandItem,
         LazyCommandItem,
     },
-    data::{GuildModel, GuildSettings, fetch_guild},
 };
 use std::sync::LazyLock;
 
@@ -234,7 +229,7 @@ async fn build_response(
     let Some(guild_id) = ctx.interaction.guild_id.as_ref() else {
         return Err("This command is only avaiable in guilds".into());
     };
-    let mut builder = ChannelMessageBuilder::new().flags(MessageFlags::IS_COMPONENTS_V2);
+    let mut builder = crate::message_response().flags(MessageFlags::IS_COMPONENTS_V2);
     let Some(page) = pages.get(page_number - 1) else {
         return Err("Missing that page".into());
     };
@@ -247,8 +242,12 @@ async fn build_response(
         .component(SeparatorBuilder::new().divider(true).build());
 
     // Render settings
-    for setting in page.sections.clone() {
-        let settings = GuildSettings::fetch(&ctx.state.pool, guild_id.get() as i64).await?;
+    let settings = ctx
+        .state
+        .data
+        .guild_settings(&ctx.state.pool, guild_id.get() as i64)
+        .await?;
+    for setting in &page.sections {
         let value = settings.get(setting.key);
         let value = match value {
             Some(value) => setting.format(value),
@@ -284,7 +283,11 @@ async fn run(context: ApplicationCommandContext) -> Result<()> {
     let Some(guild_id) = context.interaction.guild_id.as_ref() else {
         return Err("This command is only avaiable in guilds".into());
     };
-    let guild_model = fetch_guild(context.state.pool.as_ref(), guild_id.get() as i64).await?;
+    let guild_model = context
+        .state
+        .data
+        .guild(&context.state.pool, guild_id.get() as i64)
+        .await?;
     let pages = build_pages(&guild_model.features);
     let response = build_response(&context, 1, &pages).await?;
 
