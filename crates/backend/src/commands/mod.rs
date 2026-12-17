@@ -21,7 +21,7 @@ use twilight_util::builder::{
     command::CommandBuilder, interaction_response::ChannelMessageBuilder,
 };
 
-use crate::{BotState, Result};
+use crate::{AppState, Result};
 
 #[allow(dead_code)]
 pub type PinBoxFuture<'alive, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'alive>>;
@@ -276,7 +276,7 @@ impl MessageCommand {
 }
 
 pub struct ApplicationCommandContext {
-    pub state: BotState,
+    pub state: AppState,
     pub interaction: InteractionCreate,
 }
 
@@ -304,7 +304,7 @@ impl ApplicationCommandContext {
 }
 
 pub async fn handle_application_command(
-    state: BotState,
+    state: AppState,
     interaction: Box<InteractionCreate>,
 ) -> Result<()> {
     match &interaction.kind {

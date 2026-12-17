@@ -2,12 +2,14 @@ mod commands;
 mod data;
 mod environment;
 mod events;
+mod server;
 mod shard;
 
 use std::{collections::HashMap, sync::Arc};
 
 use sqlx::{Pool, Postgres, migrate::Migrator, postgres::PgPool};
 use tracing_subscriber::EnvFilter;
+
 use twilight_gateway::{Intents, Shard, ShardId};
 use twilight_http::Client;
 use twilight_model::id::{Id, marker::ApplicationMarker};
@@ -17,7 +19,7 @@ use twilight_standby::Standby;
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 #[derive(Clone)]
-pub struct BotState {
+pub struct AppState {
     pub pool: Arc<Pool<Postgres>>,
     pub application_id: Arc<Id<ApplicationMarker>>,
     pub http: Arc<Client>,
@@ -44,6 +46,7 @@ async fn main() -> Result<()> {
     migrator.run(&pool).await?;
     let pool = Arc::new(pool);
 
+    // Discord Bot
     let intents = Intents::GUILD_MESSAGES | Intents::DIRECT_MESSAGES | Intents::MESSAGE_CONTENT;
     let shard = Shard::new(ShardId::ONE, env.discord_bot_token.clone(), intents);
     let http = Arc::new(Client::new(env.discord_bot_token));
@@ -99,13 +102,15 @@ async fn main() -> Result<()> {
     }
 
     let application_id = Arc::new(http.current_user_application().await?.model().await?.id);
-    let state = BotState {
+    let state = AppState {
         pool: pool,
         application_id: application_id,
         http: http,
         standby: standby,
         commands: Arc::new(all_global_commands),
     };
+
+    server::run(state.clone()).await?;
 
     // At some point build a better command manager for global commands
     if env.sync_global_commands {

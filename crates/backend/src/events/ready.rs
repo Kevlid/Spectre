@@ -1,8 +1,8 @@
 use twilight_model::gateway::payload::incoming::Ready;
 
-use crate::{BotState, Result};
+use crate::{AppState, Result};
 
-pub async fn on_ready(_state: BotState, ready: Ready) -> Result<()> {
+pub async fn on_ready(_state: AppState, ready: Ready) -> Result<()> {
     match ready.shard {
         Some(shard) => tracing::info!(
             "Shard {}/{} is ready for {}#{}",
