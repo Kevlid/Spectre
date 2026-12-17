@@ -2,10 +2,10 @@ use twilight_model::{
     application::interaction::InteractionType, gateway::payload::incoming::InteractionCreate,
 };
 
-use crate::{BotState, Result, commands::handle_application_command};
+use crate::{Result, commands::handle_application_command, state::AppState};
 
 pub async fn on_interaction_create(
-    state: BotState,
+    state: AppState,
     interaction_create: Box<InteractionCreate>,
 ) -> Result<()> {
     match interaction_create.kind {

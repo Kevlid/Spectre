@@ -1,49 +1,36 @@
-mod commands;
-mod environment;
-mod events;
-mod shard;
+use crate::{Result, commands, sharding, state::AppState};
 
-use std::{collections::HashMap, sync::Arc};
+use std::collections::HashMap;
 
-use tracing_subscriber::EnvFilter;
-use twilight_gateway::{Intents, Shard, ShardId};
+use twilight_cache_inmemory::{DefaultInMemoryCache, ResourceType};
+use twilight_gateway::Intents;
 use twilight_http::Client;
-use twilight_model::{
-    id::{Id, marker::ApplicationMarker},
-    oauth::ApplicationIntegrationType,
-};
+use twilight_model::channel::message::AllowedMentions;
 use twilight_standby::Standby;
 
-use crate::commands::CommandBuildType;
-
-#[allow(dead_code)]
-pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
-
-#[derive(Clone)]
-pub struct BotState {
-    pub application_id: Arc<Id<ApplicationMarker>>,
-    pub http: Arc<Client>,
-    pub standby: Arc<Standby>,
-    pub commands: Arc<HashMap<String, String>>,
-}
-
-#[tokio::main]
-async fn main() -> Result<()> {
-    rustls::crypto::ring::default_provider()
-        .install_default()
-        .expect("[RustLS] (Ring) couldnt install");
-
-    let env = environment::Environment::load()?;
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        .init();
-
-    let intents = Intents::GUILD_MESSAGES | Intents::DIRECT_MESSAGES | Intents::MESSAGE_CONTENT;
-    let shard = Shard::new(ShardId::ONE, env.discord_bot_token.clone(), intents);
-    let http = Arc::new(Client::new(env.discord_bot_token));
-    let standby = Arc::new(Standby::new());
+pub async fn run(state: AppState) -> Result<()> {
+    let intents = Intents::GUILDS
+        | Intents::GUILD_MESSAGES
+        | Intents::DIRECT_MESSAGES
+        | Intents::MESSAGE_CONTENT;
+    state.http.set(
+        Client::builder()
+            .token(state.environment.discord_bot_token.clone())
+            .default_allowed_mentions(AllowedMentions::default()) // Does this mean its disables all mentions unless spesified else?
+            .build(),
+    );
+    state.standby.set(Standby::new());
+    state.storage.set(
+        DefaultInMemoryCache::builder()
+            .resource_types(
+                ResourceType::GUILD
+                    | ResourceType::CHANNEL
+                    | ResourceType::ROLE
+                    | ResourceType::USER_CURRENT,
+            )
+            .message_cache_size(0)
+            .build(),
+    );
 
     // Get commands
     let mut built_global_commands = vec![];
@@ -71,6 +58,7 @@ async fn main() -> Result<()> {
             built_global_commands.push(message.build(None));
         }
     }
+    state.commands.set(all_global_commands);
 
     let mut all_guild_commands = HashMap::new();
     for (_, command) in commands::GUILD_REGISTERED.iter() {
@@ -94,24 +82,28 @@ async fn main() -> Result<()> {
         }
     }
 
-    let application_id = Arc::new(http.current_user_application().await?.model().await?.id);
-    let state = BotState {
-        application_id: application_id,
-        http: http,
-        standby: standby,
-        commands: Arc::new(all_global_commands),
-    };
+    state.application_id.set(
+        state
+            .http()?
+            .current_user_application()
+            .await?
+            .model()
+            .await?
+            .id,
+    );
 
     // At some point build a better command manager for global commands
-    if env.sync_global_commands {
+    if state.environment.sync_global_commands {
         println!("syncing global commands");
         state
-            .http
-            .interaction(*state.application_id)
+            .http()?
+            .interaction(state.application_id()?)
             .set_global_commands(&built_global_commands)
             .await?;
     }
 
-    shard::run(shard, state).await?;
+    let shard_count = state.environment.shard_count.clone();
+    sharding::run(state, intents, shard_count).await;
+
     Ok(())
 }
