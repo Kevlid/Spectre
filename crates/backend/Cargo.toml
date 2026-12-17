@@ -11,8 +11,10 @@ serde.workspace = true
 serde_json.workspace = true
 
 rustls = { version = "0.23.46", features = ["ring"] }
-futures-util = "0.3.34"
+moka = { version = "0.12.16", features = ["future"] }
 dotenvy = "0.15.7"
+futures-util = "0.3.34"
+tokio-util = { version = "0.7.20", features = ["rt"] }
 
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
@@ -23,5 +25,6 @@ twilight-http = "0.18.0"
 twilight-model = "0.18.0"
 twilight-standby = "0.18.0"
 twilight-util = { version = "0.18.0", features = ["builder"] }
+
 axum = "0.8.9"
 tower-http = { version = "0.7.1", features = ["fs"] }

@@ -1,6 +1,4 @@
-mod commands;
 mod ping;
-mod settings;
 
 use std::{collections::HashMap, sync::LazyLock};
 use twilight_http::Response;
@@ -21,7 +19,7 @@ use twilight_util::builder::{
     command::CommandBuilder, interaction_response::ChannelMessageBuilder,
 };
 
-use crate::{AppState, Result};
+use crate::{Result, state::AppState};
 
 #[allow(dead_code)]
 pub type PinBoxFuture<'alive, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'alive>>;
@@ -29,20 +27,10 @@ pub type PinBoxFuture<'alive, T> = std::pin::Pin<Box<dyn Future<Output = T> + Se
 pub type ExecuteResult<'alive> = PinBoxFuture<'alive, Result<()>>;
 
 pub static GLOBALLY_REGISTERED: LazyCommandItems = LazyLock::new(|| {
-    HashMap::from([
-        (
-            ping::GLOBAL_COMMAND.internal_command_id,
-            &*ping::GLOBAL_COMMAND,
-        ),
-        (
-            commands::GLOBAL_COMMAND.internal_command_id,
-            &*commands::GLOBAL_COMMAND,
-        ),
-        (
-            settings::GLOBAL_COMMAND.internal_command_id,
-            &*settings::GLOBAL_COMMAND,
-        ),
-    ])
+    HashMap::from([(
+        ping::GLOBAL_COMMAND.internal_command_id,
+        &*ping::GLOBAL_COMMAND,
+    )])
 });
 
 pub static GUILD_REGISTERED: LazyCommandItems = LazyLock::new(|| HashMap::from([]));
@@ -287,8 +275,8 @@ impl ApplicationCommandContext {
     ) -> Result<Response<InteractionCallbackResponse>> {
         let response = self
             .state
-            .http
-            .interaction(*self.state.application_id)
+            .http()?
+            .interaction(self.state.application_id()?)
             .create_response(self.interaction.id, &self.interaction.token, response)
             .with_response()
             .await?;
@@ -320,7 +308,7 @@ pub async fn handle_application_command(
                 _ => return Ok(()),
             };
 
-            let Some(internal_command_id) = state.commands.get(&key) else {
+            let Some(internal_command_id) = state.commands()?.get(&key) else {
                 return Ok(());
             };
             let Some(item) = GLOBALLY_REGISTERED.get(internal_command_id.as_str()) else {

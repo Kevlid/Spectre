@@ -8,7 +8,13 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }
+tokio = { version = "1", features = [
+    "macros",
+    "rt-multi-thread",
+    "sync",
+    "time",
+    "signal",
+] }
 sqlx = { version = "0.9.1", features = [
     "postgres",
     "runtime-tokio",

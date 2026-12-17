@@ -1,6 +1,6 @@
 use twilight_model::gateway::payload::incoming::Ready;
 
-use crate::{AppState, Result};
+use crate::{Result, state::AppState};
 
 pub async fn on_ready(_state: AppState, ready: Ready) -> Result<()> {
     match ready.shard {
