@@ -105,7 +105,8 @@ impl ShardManager {
     }
 
     async fn reshard(&mut self, forced: bool) -> bool {
-        let info = match fetch_gateway(self.cluster.context.state.http()?).await {
+        let gateway = async { fetch_gateway(self.cluster.context.state.http()?).await };
+        let info = match gateway.await {
             Ok(info) => info,
             Err(error) => {
                 tracing::warn!(%error, "failed to fetch gateway info for resharding");
@@ -176,7 +177,7 @@ async fn shutdown_signal() {
 }
 
 pub async fn run(state: AppState, intents: Intents, shard_count: Option<u32>) -> Result<()> {
-    let info = fetch_gateway(state.http()).await?;
+    let info = fetch_gateway(state.http()?).await?;
     let limit = &info.session_start_limit;
     let queue = InMemoryQueue::new(
         limit.max_concurrency,

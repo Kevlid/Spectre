@@ -13,14 +13,14 @@ pub async fn run(state: AppState) -> Result<()> {
         | Intents::GUILD_MESSAGES
         | Intents::DIRECT_MESSAGES
         | Intents::MESSAGE_CONTENT;
-    state.http.set(
+    let _ = state.http.set(
         Client::builder()
             .token(state.environment.discord_bot_token.clone())
             .default_allowed_mentions(AllowedMentions::default()) // Does this mean its disables all mentions unless spesified else?
             .build(),
     );
-    state.standby.set(Standby::new());
-    state.storage.set(
+    let _ = state.standby.set(Standby::new());
+    let _ = state.storage.set(
         DefaultInMemoryCache::builder()
             .resource_types(
                 ResourceType::GUILD
@@ -58,7 +58,7 @@ pub async fn run(state: AppState) -> Result<()> {
             built_global_commands.push(message.build(None));
         }
     }
-    state.commands.set(all_global_commands);
+    let _ = state.commands.set(all_global_commands);
 
     let mut all_guild_commands = HashMap::new();
     for (_, command) in commands::GUILD_REGISTERED.iter() {
@@ -82,7 +82,7 @@ pub async fn run(state: AppState) -> Result<()> {
         }
     }
 
-    state.application_id.set(
+    let _ = state.application_id.set(
         state
             .http()?
             .current_user_application()
@@ -103,7 +103,5 @@ pub async fn run(state: AppState) -> Result<()> {
     }
 
     let shard_count = state.environment.shard_count.clone();
-    sharding::run(state, intents, shard_count).await;
-
-    Ok(())
+    sharding::run(state, intents, shard_count).await
 }

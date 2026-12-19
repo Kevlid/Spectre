@@ -15,9 +15,7 @@ use twilight_model::{
     http::interaction::InteractionResponse,
     oauth::ApplicationIntegrationType,
 };
-use twilight_util::builder::{
-    command::CommandBuilder, interaction_response::ChannelMessageBuilder,
-};
+use twilight_util::builder::command::CommandBuilder;
 
 use crate::{Result, state::AppState};
 
@@ -285,7 +283,7 @@ impl ApplicationCommandContext {
     }
 
     pub async fn respond_with_text(&self, text: impl Into<String>) -> Result<()> {
-        self.respond(&ChannelMessageBuilder::new().content(text).build())
+        self.respond(&crate::message_response().content(text).build())
             .await?;
         Ok(())
     }

@@ -76,3 +76,10 @@ impl AppState {
         self.commands.get().ok_or("commands not set".into())
     }
 }
+
+fn parse_or<T: std::str::FromStr>(key: &str, default: T) -> T {
+    env::var(key)
+        .ok()
+        .and_then(|value| value.trim().parse::<T>().ok())
+        .unwrap_or(default)
+}

@@ -207,8 +207,13 @@ async fn run_shard(
         }
 
         if context.dispatch.load(Ordering::Acquire) {
-            context.state.storage()?.update(&event);
-            let claimed_by_standby = context.state.standby()?.process(&event).matched() != 0;
+            if let Ok(storage) = context.state.storage() {
+                storage.update(&event);
+            }
+            let claimed_by_standby = context
+                .state
+                .standby()
+                .is_ok_and(|standby| standby.process(&event).matched() != 0);
             let state = context.state.clone();
             context.tasks.spawn(async move {
                 if !claimed_by_standby && let Some(interaction) = standby::expired_component(&event)
