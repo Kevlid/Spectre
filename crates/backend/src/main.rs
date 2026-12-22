@@ -56,10 +56,13 @@ async fn main() -> Result<()> {
         commands: Arc::new(OnceLock::new()),
     };
 
-    tokio::select! {
-        result = bot::run(state.clone()) => result,
-        result = server::run(state.clone()) => result,
-    }
+    let server_state = state.clone();
+    tokio::spawn(async move {
+        if let Err(error) = server::run(server_state).await {
+            tracing::error!(%error, "web server failed");
+        }
+    });
+    bot::run(state).await
 }
 
 #[test]

@@ -2,6 +2,7 @@ use crate::Result;
 use std::{
     collections::HashMap,
     env,
+    net::SocketAddr,
     sync::{Arc, OnceLock},
 };
 
@@ -15,11 +16,17 @@ pub struct Environment {
     // Database
     pub database_url: String,
     pub cache_ttl_seconds: u64,
+
+    pub web_address: SocketAddr,
 }
 
 impl Environment {
     pub fn load() -> Result<Self> {
-        dotenvy::dotenv()?;
+        if let Err(error) = dotenvy::dotenv()
+            && !error.not_found()
+        {
+            return Err(error.into());
+        }
         Ok(Self {
             discord_bot_token: env::var("DISCORD_BOT_TOKEN")
                 .map_err(|_| "Missing DISCORD_BOT_TOKEN in env values")?,
@@ -33,6 +40,7 @@ impl Environment {
             database_url: env::var("DATABASE_URL")
                 .map_err(|_| "Missing DATABASE_URL in env values")?,
             cache_ttl_seconds: parse_or("CACHE_TTL_SECONDS", 300),
+            web_address: parse_or("WEB_ADDRESS", SocketAddr::from(([127, 0, 0, 1], 3400))),
         })
     }
 }
