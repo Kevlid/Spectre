@@ -15,5 +15,6 @@ WORKDIR /spectre
 COPY --from=build /spectre/target/release/backend /usr/local/bin/spectre
 COPY --from=build /spectre/crates/frontend/dist crates/frontend/dist
 USER nobody
+ENV WEB_ADDRESS=0.0.0.0:3400
 EXPOSE 3400
 CMD ["spectre"]

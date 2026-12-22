@@ -12,10 +12,8 @@ pub async fn run(state: AppState) -> Result<()> {
     let server = Router::new()
         .nest("/api", api_routes)
         .fallback_service(ServeDir::new("crates/frontend/dist"));
-    let listener = TcpListener::bind("0.0.0.0:3400").await.unwrap();
-    axum::serve(listener, server.into_make_service())
-        .await
-        .unwrap();
+    let listener = TcpListener::bind(state.environment.web_address).await?;
+    axum::serve(listener, server.into_make_service()).await?;
 
     Ok(())
 }
